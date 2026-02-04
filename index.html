@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>小原躲障礙</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #111;
+      color: #eee;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      height: 100%;
+      overflow: hidden;
+    }
+    #gameContainer {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      height: 100%;
+    }
+    #info {
+      text-align: center;
+      padding: 8px;
+      font-size: 13px;
+      color: #ccc;
+    }
+    #info h1 {
+      margin: 4px 0;
+      font-size: 20px;
+      color: #fff;
+    }
+    #scoreBoard {
+      font-size: 14px;
+      margin-top: 4px;
+    }
+    #scoreBoard span {
+      color: #ffd54f;
+    }
+    canvas {
+      touch-action: none;
+      background: radial-gradient(circle at 50% 0%, #333, #000);
+      border-top: 1px solid #444;
+      width: 100%;
+      max-width: 420px;
+      height: auto;
+      flex: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="gameContainer">
+    <div id="info">
+      <h1>小原躲障礙</h1>
+      <div>操作：手機用 <b>左右滑動</b> 控制角色，電腦可用 <b>左右方向鍵</b></div>
+      <div id="scoreBoard">分數：<span id="score">0</span>　最高分：<span id="best">0</span></div>
+    </div>
+    <canvas id="game" width="360" height="520"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+
+    const W = canvas.width;
+    const H = canvas.height;
+
+    let player = {
+      x: W / 2,
+      y: H - 60,
+      w: 40,
+      h: 20,
+      vx: 0
+    };
+
+    let obstacles = [];
+    let score = 0;
+    let best = 0;
+    let gameOver = false;
+    let lastSpawn = 0;
+    let spawnInterval = 900; // ms
+    let speed = 2.5;
+
+    try {
+      const stored = localStorage.getItem('dodge-best');
+      if (stored) best = parseInt(stored, 10) || 0;
+    } catch (_) {}
+    bestEl.textContent = best;
+
+    // 控制（手機滑動 + 鍵盤）
+    let touchActive = false;
+    let lastTouchX = null;
+
+    function onTouchStart(e) {
+      touchActive = true;
+      lastTouchX = e.touches[0].clientX;
+    }
+
+    function onTouchMove(e) {
+      if (!touchActive) return;
+      const x = e.touches[0].clientX;
+      const dx = x - lastTouchX;
+      lastTouchX = x;
+      player.x += dx * 0.8; // 調整靈敏度
+    }
+
+    function onTouchEnd() {
+      touchActive = false;
+      lastTouchX = null;
+    }
+
+    canvas.addEventListener('touchstart', onTouchStart, { passive: true });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: true });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    const keys = { left: false, right: false };
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'ArrowLeft') keys.left = true;
+      if (e.code === 'ArrowRight') keys.right = true;
+      if (e.code === 'Space' && gameOver) restart();
+    });
+    document.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft') keys.left = false;
+      if (e.code === 'ArrowRight') keys.right = false;
+    });
+
+    function spawnObstacle() {
+      const width = 40 + Math.random() * 60;
+      const gap = 80 + Math.random() * 40; // 中間空隙
+      const x = Math.random() * (W - gap - width);
+      obstacles.push({
+        x,
+        y: -20,
+        w: width,
+        h: 15,
+        vx: 0,
+        vy: speed + Math.random() * 1.5
+      });
+    }
+
+    function update(dt) {
+      if (gameOver) return;
+
+      // 速度隨時間略微增加
+      speed += dt * 0.0001;
+      spawnInterval = Math.max(450, spawnInterval - dt * 0.0001);
+
+      // 玩家移動
+      const moveSpeed = 0.35 * dt;
+      if (keys.left) player.x -= moveSpeed;
+      if (keys.right) player.x += moveSpeed;
+
+      // 邊界限制
+      if (player.x - player.w / 2 < 10) player.x = 10 + player.w / 2;
+      if (player.x + player.w / 2 > W - 10) player.x = W - 10 - player.w / 2;
+
+      // 生成障礙
+      lastSpawn += dt;
+      if (lastSpawn > spawnInterval) {
+        lastSpawn = 0;
+        spawnObstacle();
+      }
+
+      // 更新障礙
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const o = obstacles[i];
+        o.y += o.vy;
+        if (o.y > H + 30) {
+          obstacles.splice(i, 1);
+          score += 10;
+          scoreEl.textContent = score;
+        }
+      }
+
+      // 碰撞檢查
+      for (const o of obstacles) {
+        if (rectOverlap(player, o)) {
+          endGame();
+          break;
+        }
+      }
+    }
+
+    function rectOverlap(a, b) {
+      return !(
+        a.x + a.w / 2 < b.x ||
+        a.x - a.w / 2 > b.x + b.w ||
+        a.y + a.h / 2 < b.y ||
+        a.y - a.h / 2 > b.y + b.h
+      );
+    }
+
+    function endGame() {
+      gameOver = true;
+      if (score > best) {
+        best = score;
+        bestEl.textContent = best;
+        try {
+          localStorage.setItem('dodge-best', String(best));
+        } catch (_) {}
+      }
+      setTimeout(() => {
+        alert('遊戲結束！分數：' + score + '\\n按空白鍵或點擊畫面重新開始。');
+      }, 50);
+    }
+
+    function restart() {
+      obstacles = [];
+      score = 0;
+      scoreEl.textContent = score;
+      gameOver = false;
+      speed = 2.5;
+      spawnInterval = 900;
+      player.x = W / 2;
+      player.y = H - 60;
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      // 背景漸層
+      const g = ctx.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, '#222');
+      g.addColorStop(1, '#000');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+
+      // 玩家
+      ctx.fillStyle = '#4fc3f7';
+      ctx.beginPath();
+      ctx.roundRect(
+        player.x - player.w / 2,
+        player.y - player.h / 2,
+        player.w,
+        player.h,
+        4
+      );
+      ctx.fill();
+
+      // 障礙
+      ctx.fillStyle = '#ef5350';
+      for (const o of obstacles) {
+        ctx.beginPath();
+        ctx.roundRect(o.x, o.y, o.w, o.h, 3);
+        ctx.fill();
+      }
+
+      // 頂部邊界
+      ctx.strokeStyle = '#555';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(8, 8, W - 16, H - 16);
+    }
+
+    if (!CanvasRenderingContext2D.prototype.roundRect) {
+      CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+        r = Math.min(r, w / 2, h / 2);
+        this.beginPath();
+        this.moveTo(x + r, y);
+        this.arcTo(x + w, y, x + w, y + h, r);
+        this.arcTo(x + w, y + h, x, y + h, r);
+        this.arcTo(x, y + h, x, y, r);
+        this.arcTo(x, y, x + w, y, r);
+        this.closePath();
+        return this;
+      };
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = now - lastTime;
+      lastTime = now;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    canvas.addEventListener('click', () => {
+      if (gameOver) restart();
+    });
+  </script>
+</body>
+</html>
